@@ -43,6 +43,7 @@
   .wa-btn:hover{background:#178a66}
   .wa-btn:disabled{background:#333; color:#777; cursor:not-allowed}
   .carga-info{ font-size:11px; color:#666; }
+.carga-info.atraso{color:#ff8a5c;font-weight:600}
   .xl-btn{ background:#2a2a2a; border:1px solid #3a3a3a; color:#ddd; border-radius:6px; padding:5px 10px; font-size:12px; font-weight:700; cursor:pointer; display:inline-flex; align-items:center; gap:5px; }
   .xl-btn:hover{ background:#333; }
   .xl-btn:disabled{ opacity:.5; cursor:wait; }
@@ -635,7 +636,7 @@ async function carregarPainel(){
   setStatus('Carregando ' + mesVal + '...');
   const mes = mesParaData(mesVal);
   try{
-    const [supervisores, metas, detalheRes, perdidos, batalha, faturamento, petry, gerot, gerotMetas] = await Promise.all([
+    const [supervisores, metas, detalheRes, perdidos, batalha, faturamento, petry, gerot, gerotMetas, statusDados] = await Promise.all([
       sbGet('gerot_positivacao_supervisores', '?select=*&order=ordem.asc'),
       sbGet('gerot_positivacao_metas', `?select=*&mes=eq.${mes}`),
       obterDetalhe(mes),
@@ -644,11 +645,13 @@ async function carregarPainel(){
       sbRpc('gerot_positivacao_faturamento', { p_mes: mes }),
       sbRpc('gerot_positivacao_venda_petry', { p_mes: mes }),
       sbRpc('gerot_positivacao_gerot', { p_mes: mes }),
-      sbGet('gerot_metas', '?select=supervisor,rotas,pdvsrota,cadastros,vendaporrota')
+      sbGet('gerot_metas', '?select=supervisor,rotas,pdvsrota,cadastros,vendaporrota'),
+      sbRpc('gerot_positivacao_status_dados', {}).catch(() => null)
     ]);
     if(minhaVersao !== cargaAtual) return; // outra seleção de mês já chegou depois, ignora esta
     const detalhe = detalheRes.rows;
     window._origemDetalhe = { origem: detalheRes.origem, atualizadoEm: detalheRes.atualizadoEm };
+    window._statusDados = statusDados;
     detalheAtual = detalhe;
     window._painelBase = { supervisores, metas, detalhe, perdidos, batalha, faturamento, petry, gerot, gerotMetas };
     window._detalheAnterior = []; // some sempre que troca de mês, precisa clicar em "Calcular Balança" de novo
@@ -1196,6 +1199,14 @@ function renderPainel(supervisores, metas, detalhe, perdidosDetalhe, batalhaDeta
   const notaCompartilhados = compartilhados > 0
     ? `<div class="sub" style="margin:2px 0 8px">Clientes distintos. A soma dos supervisores é ${somaCardsPositivados}: ${compartilhados} cliente(s) foram atendidos por mais de um supervisor.</div>`
     : '';
+  // Faturamento de supervisor sem card (ex.: grupo "-") não entra nos totais: mostra em vez de esconder.
+  const esc = t => String(t).replace(/[&<>"]/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[ch]));
+  const fatFora = {};
+  faturamentoDetalhe.forEach(d => { if(d.supervisor && !cadastrados.has(d.supervisor)) fatFora[d.supervisor] = (fatFora[d.supervisor] || 0) + Number(d.faturamento); });
+  const partesFora = Object.keys(fatFora).filter(k => Math.abs(fatFora[k]) >= 1).map(k => '"' + esc(k) + '": ' + formatarMoeda(fatFora[k]));
+  const notaForaCadastro = partesFora.length
+    ? `<div class="sub" style="margin:2px 0 8px;color:#e0a458">Faturamento de supervisor sem card, fora deste total: ${partesFora.join(' · ')}.</div>`
+    : '';
   const diffTotal = somaReal.total - somaTotalAnterior;
   const pctBalancaTotal = somaTotalAnterior > 0 ? Math.round((diffTotal/somaTotalAnterior*100)*10)/10 : null;
   const mediaBatalhaTotal = somaBatalhaClientes > 0 ? Math.round((somaBatalhaMix/somaBatalhaClientes)*10)/10 : null;
@@ -1211,6 +1222,7 @@ function renderPainel(supervisores, metas, detalhe, perdidosDetalhe, batalhaDeta
       <span class="meta">meta ${somaMeta.total}</span>
     </div>
     ${notaCompartilhados}
+    ${notaForaCadastro}
     ${linhaTendenciaDestaque(somaFaturamento + somaPetry + somaBroker, somaMetaFaturamento + somaMetaPetry + somaMetaBroker, diasUteisInfo)}
     ${linhaFaturamentoTotalContainer(
       idTotal,
@@ -1249,7 +1261,7 @@ function renderPainel(supervisores, metas, detalhe, perdidosDetalhe, batalhaDeta
 
   // Grupos sem cadastro (ex: SUPERVISOR GERAL) — mostra só realizado, sem meta
   const semCadastro = {};
-  detalhe.forEach(d=>{
+  detalhe.filter(d => d.nivel === 'S').forEach(d=>{
     if(!cadastrados.has(d.supervisor)){
       if(!semCadastro[d.supervisor]) semCadastro[d.supervisor] = { rec:0, novo:0, ret:0, reat:0, total:0 };
       semCadastro[d.supervisor].rec += Number(d.recorrentes);
@@ -1669,6 +1681,26 @@ document.getElementById('btnCopiarMesAnterior').addEventListener('click', async 
 // ficariam parados. Este vigia confere a data de Brasília a cada minuto (e ao voltar pra aba) e,
 // quando o dia vira, recarrega os dados.
 let diaCarregadoBR = null;
+// Último dia útil anterior a hoje (Brasília): é até onde os dados já deveriam ter chegado.
+function ultimoDiaUtilAnterior(){
+  const hoje = hojeBrasil();
+  const feriados = new Set(feriadosDoAno(hoje.getFullYear()).concat(feriadosDoAno(hoje.getFullYear() - 1)));
+  const d = new Date(hoje); d.setDate(d.getDate() - 1);
+  while(d.getDay() === 0 || d.getDay() === 6 || feriados.has(fmtData(d))) d.setDate(d.getDate() - 1);
+  return fmtData(d);
+}
+function textoFrescor(){
+  const s = window._statusDados;
+  if(!s || !s.length) return { txt: '', atrasado: false };
+  const por = {}; s.forEach(x => { por[x.fonte] = x.ultima_data; });
+  const dm = iso => iso ? iso.slice(8,10) + '/' + iso.slice(5,7) : '?';
+  const esperado = ultimoDiaUtilAnterior();
+  const atrasado = [por.faturamento, por.tbl_faturamento_geral].some(v => !v || v < esperado);
+  let txt = ' · positivação até ' + dm(por.faturamento) + ' · faturamento até ' + dm(por.tbl_faturamento_geral) + ' · petry até ' + dm(por.petry);
+  if(atrasado) txt += ' — ATRASADO: o esperado era até ' + dm(esperado) + ' (verifique o sync)';
+  return { txt, atrasado };
+}
+
 function marcarCargaBR(){
   diaCarregadoBR = fmtData(hojeBrasil());
   const el = document.getElementById('cargaInfo');
@@ -1679,7 +1711,11 @@ function marcarCargaBR(){
       ? ' · positivação do cache de ' + (o.atualizadoEm ? new Date(o.atualizadoEm).toLocaleString('pt-BR', { timeZone: FUSO_BR, day:'2-digit', month:'2-digit', hour:'2-digit', minute:'2-digit' }) : '?')
       : ' · positivação ao vivo';
   }
-  if(el) el.textContent = 'Dados carregados em ' + agoraBrasilTexto({ day:'2-digit', month:'2-digit', hour:'2-digit', minute:'2-digit' }) + ' (Brasília)' + origemTxt;
+  const f = textoFrescor();
+  if(el){
+    el.textContent = 'Dados carregados em ' + agoraBrasilTexto({ day:'2-digit', month:'2-digit', hour:'2-digit', minute:'2-digit' }) + ' (Brasília)' + origemTxt + f.txt;
+    el.classList.toggle('atraso', f.atrasado);
+  }
 }
 function verificarVirouODia(){
   if(diaCarregadoBR === null) return;
