@@ -242,20 +242,27 @@ function setStatus(msg, erro){
   if(msg && !erro) setTimeout(()=>{ if(el.textContent===msg) el.textContent=''; }, 2500);
 }
 
+async function sbFetch(url, opts){
+  for(let i=0;;i++){
+    const res = await fetch(url, opts);
+    if(res.ok) return res;
+    const txt = await res.text();
+    if(i<2 && (res.status===503 || /PGRST00[12]/.test(txt))){ await new Promise(r=>setTimeout(r,2000*(i+1))); continue; }
+    throw new Error(txt || ('HTTP '+res.status));
+  }
+}
 async function sbGet(path, query){
-  const res = await fetch(`${SUPABASE_URL}/rest/v1/${path}${query||''}`, {
+  const res = await sbFetch(`${SUPABASE_URL}/rest/v1/${path}${query||''}`, {
     headers: { apikey: SUPABASE_KEY, Authorization: `Bearer ${SUPABASE_KEY}` }
   });
-  if(!res.ok) throw new Error(await res.text());
   return res.json();
 }
 async function sbRpc(fn, body){
-  const res = await fetch(`${SUPABASE_URL}/rest/v1/rpc/${fn}`, {
+  const res = await sbFetch(`${SUPABASE_URL}/rest/v1/rpc/${fn}`, {
     method:'POST',
     headers: { apikey: SUPABASE_KEY, Authorization:`Bearer ${SUPABASE_KEY}`, 'Content-Type':'application/json' },
     body: JSON.stringify(body)
   });
-  if(!res.ok) throw new Error(await res.text());
   return res.json();
 }
 async function sbUpsert(path, rows, onConflict){
@@ -627,6 +634,7 @@ async function atualizarDetalheAoVivo(mes, minhaVersao){
   }
 }
 
+function opc(p, nome, falhas){ return p.catch(e => { console.warn(nome, e); falhas.push(nome); return []; }); }
 let detalheAtual = []; // linhas supervisor+vendedor do mês atual
 let cargaAtual = 0;    // token pra ignorar respostas antigas fora de ordem
 
@@ -635,16 +643,17 @@ async function carregarPainel(){
   const minhaVersao = ++cargaAtual;
   setStatus('Carregando ' + mesVal + '...');
   const mes = mesParaData(mesVal);
+  const falhas = [];
   try{
     const [supervisores, metas, detalheRes, perdidos, batalha, faturamento, petry, gerot, gerotMetas, statusDados] = await Promise.all([
       sbGet('gerot_positivacao_supervisores', '?select=*&order=ordem.asc'),
       sbGet('gerot_positivacao_metas', `?select=*&mes=eq.${mes}`),
       obterDetalhe(mes),
-      sbRpc('gerot_positivacao_perdidos', { p_mes: mes }),
-      sbRpc('gerot_positivacao_batalha_naval', { p_mes: mes }),
-      sbRpc('gerot_positivacao_faturamento', { p_mes: mes }),
-      sbRpc('gerot_positivacao_venda_petry', { p_mes: mes }),
-      sbRpc('gerot_positivacao_gerot', { p_mes: mes }),
+      opc(sbRpc('gerot_positivacao_perdidos', { p_mes: mes }), 'Perdidos', falhas),
+      opc(sbRpc('gerot_positivacao_batalha_naval', { p_mes: mes }), 'Batalha Naval', falhas),
+      opc(sbRpc('gerot_positivacao_faturamento', { p_mes: mes }), 'Faturamento', falhas),
+      opc(sbRpc('gerot_positivacao_venda_petry', { p_mes: mes }), 'Petry', falhas),
+      opc(sbRpc('gerot_positivacao_gerot', { p_mes: mes }), 'GEROT', falhas),
       sbGet('gerot_metas', '?select=supervisor,rotas,pdvsrota,cadastros,vendaporrota'),
       sbRpc('gerot_positivacao_status_dados', {}).catch(() => null)
     ]);
@@ -659,6 +668,7 @@ async function carregarPainel(){
     renderRanking();
     marcarCargaBR();
     setStatus('');
+    if(falhas.length){ setStatus('Não carregou (tempo esgotado): ' + falhas.join(', ') + '. Recarregue em alguns minutos.', true); return; }
     if(detalheRes.origem === 'cache'){
       setStatus('Atualizando a positivação com os dados de agora...');
       atualizarDetalheAoVivo(mes, minhaVersao);
