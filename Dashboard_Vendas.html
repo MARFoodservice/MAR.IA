@@ -270,6 +270,7 @@ tr:hover td{background:rgba(255,255,255,0.025);}
   <div class="sync-area">
     <div class="sync-badge"><span id="sync-dot"></span><span id="sync-txt">...</span></div>
     <div id="last-update"></div>
+    <button id="btn-refresh" onclick="refreshAll()" style="margin-top:4px;padding:4px 10px;font-size:11px;border-radius:6px;border:1px solid var(--border,#ccc);background:var(--card,#fff);color:inherit;cursor:pointer;">&#8635; Atualizar</button>
   </div>
 </div>
 
@@ -686,32 +687,36 @@ function updateDiasCard(){
 }
 updateDiasCard();
 
+let LOADING=false;
 async function loadData(){
+  if(LOADING)return;LOADING=true;
+  const _b=g('btn-refresh');if(_b){_b.disabled=true;_b.innerHTML='Atualizando...';}
   setSyncState('loading','Carregando...');
   try{
-    let all=[],from=0,ps=1000;
+    // Janela: 1o dia do mes de 4 meses atras (4 fechados + mes atual)
+    const _d0=new Date();const _dm=new Date(_d0.getFullYear(),_d0.getMonth()-4,1);
+    const DATA_MIN=_dm.getFullYear()+'-'+String(_dm.getMonth()+1).padStart(2,'0')+'-01';
+    // Paginacao por chave (pedido,codprod,numseq): estavel mesmo com sync rodando e sem OFFSET profundo
+    let all=[],last=null,ps=1000;
     while(true){
-      const{data,error}=await sb.from('vendas')
-        .select('data_lancamento,codfilial,filial,pedido,codprod,descricao,codepto,departamento,qt,peso_liquido,codrca,codsupervisor,supervisor,rca,codcli,cliente,valor_total,ramo_ativ')
-        .gte('data_lancamento','2026-01-01')
+      let q=sb.from('vendas')
+        .select('data_lancamento,codfilial,filial,pedido,codprod,descricao,codepto,departamento,qt,peso_liquido,codrca,codsupervisor,supervisor,rca,codcli,cliente,valor_total,ramo_ativ,numseq')
+        .gte('data_lancamento',DATA_MIN)
         .order('pedido',{ascending:true})
         .order('codprod',{ascending:true})
-        .range(from,from+ps-1);
+        .order('numseq',{ascending:true})
+        .limit(ps);
+      if(last)q=q.or('pedido.gt.'+last.pedido+',and(pedido.eq.'+last.pedido+',codprod.gt.'+last.codprod+'),and(pedido.eq.'+last.pedido+',codprod.eq.'+last.codprod+',numseq.gt.'+last.numseq+')');
+      const{data,error}=await q;
       if(error)throw error;
-      all=[...all,...(data||[])];
-      if(!data||data.length<ps)break;
-      from+=ps;
+      if(!data||!data.length)break;
+      for(const r of data)all.push(r);
+      if(data.length<ps)break;
+      last=data[data.length-1];
     }
-    // Deduplica por chave primária pedido+codprod após paginação
-    const seen=new Set();
-    all=all.filter(r=>{
-      const k=String(r.pedido||'')+'_'+String(r.codprod||'');
-      if(seen.has(k))return false;
-      seen.add(k);return true;
-    });
     ALL=all;
     setSyncState('ok','Conectado · '+ALL.length.toLocaleString()+' linhas');
-    g('last-update').textContent='Sync: '+new Date().toLocaleTimeString('pt-BR');
+    g('last-update').textContent='Atualizado: '+new Date().toLocaleTimeString('pt-BR');
     populateAllFilters(ALL);
     // Garante datas sempre preenchidas
     if(!g('f-from').value) g('f-from').value=firstDay;
@@ -720,7 +725,7 @@ async function loadData(){
     render();
     updateDiasCard();
   }catch(e){setSyncState('','Erro: '+e.message);console.error(e);}
-  finally{g('loading').style.display='none';}
+  finally{g('loading').style.display='none';LOADING=false;const _b2=g('btn-refresh');if(_b2){_b2.disabled=false;_b2.innerHTML='&#8635; Atualizar';}}
 }
 
 function setSyncState(cls,txt){g('sync-dot').className=cls;g('sync-txt').textContent=txt;}
@@ -1917,8 +1922,8 @@ function metaBarHtml(realizado,meta){
 
 loadMetas();
 loadData();
-setInterval(loadData,10*60*1000);
-setInterval(loadMetas,30*60*1000);
+function refreshAll(){loadData();loadMetas();if(typeof AF_ALL!=='undefined'&&AF_ALL.length>0)loadAfaturar();}
+// auto-refresh removido: consulta ao banco so na abertura e ao clicar em Atualizar
 
 // ══════════════════════════════════════════════════════════
 // NAVEGAÇÃO ENTRE PÁGINAS
@@ -2092,7 +2097,6 @@ function afRender(){
     .map(([k,v])=>`<tr><td>${k}</td><td class="num vval">${fmt(v.val)}</td><td class="num">${v.peds.size}</td><td class="num">${v.clis.size}</td></tr>`).join('')||'<tr><td colspan="4" class="empty">Sem dados</td></tr>';
 }
 
-setInterval(loadAfaturar,10*60*1000);
 </script>
 </body>
 </html>
