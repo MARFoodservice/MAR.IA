@@ -701,7 +701,7 @@ async function loadData(){
     const ranges=[];let _c=new Date(_dm);const _end=new Date(_d0.getFullYear(),_d0.getMonth(),_d0.getDate()+1);
     while(_c<_end){const n=new Date(_c.getFullYear(),_c.getMonth(),_c.getDate()+10);ranges.push([_ds(_c),_ds(n)]);_c=n;}
     ranges[ranges.length-1][1]=null; // ultima janela aberta (lancamentos futuros)
-    const PS=5000;
+    const PS=20000;
     const fetchPage=async(a,b,last)=>{
       let q=sb.from('vendas').select('data_lancamento,codfilial,filial,pedido,codprod,descricao,codepto,departamento,qt,peso_liquido,codrca,codsupervisor,supervisor,rca,codcli,cliente,valor_total,ramo_ativ,numseq').gte('data_lancamento',a);
       if(b)q=q.lt('data_lancamento',b);
