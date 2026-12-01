@@ -279,24 +279,36 @@ async function loadData(){
     // Janela: 1o dia do mes de 4 meses atras (4 fechados + mes atual)
     const _d0=new Date();const _dm=new Date(_d0.getFullYear(),_d0.getMonth()-4,1);
     const DATA_MIN=_dm.getFullYear()+'-'+String(_dm.getMonth()+1).padStart(2,'0')+'-01';
-    // Paginacao por chave (pedido,codprod,numseq): estavel mesmo com sync rodando e sem OFFSET profundo
-    let all=[],last=null,ps=1000;
-    while(true){
-      let q=sb.from('vendas')
-        .select('data_lancamento,codfilial,filial,pedido,codprod,descricao,codepto,departamento,qt,peso_liquido,codrca,codsupervisor,supervisor,rca,codcli,cliente,valor_total,ramo_ativ,numseq')
-        .gte('data_lancamento',DATA_MIN)
-        .order('pedido',{ascending:true})
-        .order('codprod',{ascending:true})
-        .order('numseq',{ascending:true})
-        .limit(ps);
+    // Busca PARALELA: janelas de 10 dias, cada uma paginada por chave (pedido,codprod,numseq)
+    const _ds=x=>x.getFullYear()+'-'+String(x.getMonth()+1).padStart(2,'0')+'-'+String(x.getDate()).padStart(2,'0');
+    const ranges=[];let _c=new Date(_dm);const _end=new Date(_d0.getFullYear(),_d0.getMonth(),_d0.getDate()+1);
+    while(_c<_end){const n=new Date(_c.getFullYear(),_c.getMonth(),_c.getDate()+10);ranges.push([_ds(_c),_ds(n)]);_c=n;}
+    ranges[ranges.length-1][1]=null; // ultima janela aberta (lancamentos futuros)
+    const PS=5000;
+    const fetchPage=async(a,b,last)=>{
+      let q=sb.from('vendas').select('data_lancamento,codfilial,filial,pedido,codprod,descricao,codepto,departamento,qt,peso_liquido,codrca,codsupervisor,supervisor,rca,codcli,cliente,valor_total,ramo_ativ,numseq').gte('data_lancamento',a);
+      if(b)q=q.lt('data_lancamento',b);
+      q=q.order('pedido',{ascending:true}).order('codprod',{ascending:true}).order('numseq',{ascending:true}).limit(PS);
       if(last)q=q.or('pedido.gt.'+last.pedido+',and(pedido.eq.'+last.pedido+',codprod.gt.'+last.codprod+'),and(pedido.eq.'+last.pedido+',codprod.eq.'+last.codprod+',numseq.gt.'+last.numseq+')');
-      const{data,error}=await q;
-      if(error)throw error;
-      if(!data||!data.length)break;
-      for(const r of data)all.push(r);
-      if(data.length<ps)break;
-      last=data[data.length-1];
-    }
+      let r=await q;
+      if(r.error){await new Promise(z=>setTimeout(z,1500));r=await q;} // 1 retry
+      if(r.error)throw r.error;
+      return r.data||[];
+    };
+    const fetchRange=async([a,b])=>{
+      const out=[];let last=null;
+      while(true){
+        const data=await fetchPage(a,b,last);
+        if(!data.length)break;
+        for(const r of data)out.push(r);
+        last=data[data.length-1];
+      }
+      return out;
+    };
+    const results=new Array(ranges.length);let _i=0,_done=0;
+    const worker=async()=>{while(_i<ranges.length){const k=_i++;results[k]=await fetchRange(ranges[k]);_done++;setSyncState('loading','Carregando '+_done+'/'+ranges.length+'...');}};
+    await Promise.all(Array.from({length:Math.min(6,ranges.length)},worker));
+    const all=[].concat(...results);
     ALL=all;
     setSyncState('ok','Conectado · '+ALL.length.toLocaleString()+' linhas');
     g('last-update').textContent='Atualizado: '+new Date().toLocaleTimeString('pt-BR');
