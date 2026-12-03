@@ -912,12 +912,37 @@ function linhaBatalhaNaval(chave, label, valor, meta, cor, supervisorId, cliente
   </div>`;
 }
 
+// Região = supervisor original do ERP. Só nomes com " - " viram região (ex.: "MURIEL - VALE DOS SINOS" -> "Vale dos Sinos").
+window._regiaoRca = {};
+async function carregarRegioes(){
+  try{
+    const rows = await sbGet('gerot_rca_supervisor', '?select=rca,regiao');
+    const m = {}; rows.forEach(r => { m[r.rca] = r.regiao || ''; }); window._regiaoRca = m;
+  }catch(e){ console.warn('regioes', e); }
+}
+function regiaoDoVendedor(nome){
+  const r = window._regiaoRca[String(nome||'').trim().toUpperCase()] || '';
+  const i = r.indexOf(' - ');
+  if(i < 0) return 'Principal';
+  return r.slice(i+3).toLowerCase().replace(/(^|\s)\S/g, c => c.toUpperCase()).replace(/ (Dos|Das|De|Do|Da) /g, w => w.toLowerCase());
+}
+carregarRegioes();
+
 function renderVendedoresDrill(vendedores, chave){
   const campoMap = { total:'total', rec:'recorrentes', novo:'novos', ret:'retidos', reat:'reativados', cobertura:'cobertura' };
   const campo = campoMap[chave];
   if(!vendedores.length) return '<div class="drill-empty">Nenhum vendedor com venda neste mês.</div>';
   const ordenado = [...vendedores].sort((a,b)=> Number(b[campo]) - Number(a[campo]));
-  return ordenado.map(v => `<div class="drill-row"><span>${v.vendedor || '(sem nome)'}</span><b>${Number(v[campo])}</b></div>`).join('');
+  const linha = v => `<div class="drill-row"><span>${v.vendedor || '(sem nome)'}</span><b>${Number(v[campo])}</b></div>`;
+  const grupos = {};
+  ordenado.forEach(v => { const r = regiaoDoVendedor(v.vendedor); (grupos[r] = grupos[r] || []).push(v); });
+  const nomes = Object.keys(grupos);
+  if(nomes.length < 2) return ordenado.map(linha).join('');
+  nomes.sort((a,b)=> a==='Principal' ? -1 : b==='Principal' ? 1 : a.localeCompare(b));
+  return nomes.map(r => {
+    const soma = grupos[r].reduce((t,v)=> t + Number(v[campo]), 0);
+    return `<div class="drill-row" style="font-weight:700;border-top:1px solid #ccc;margin-top:4px"><span>Região: ${r}</span><b>${soma}</b></div>` + grupos[r].map(linha).join('');
+  }).join('') + '<div class="drill-empty">Soma por região = soma dos vendedores (cliente atendido por 2 vendedores conta 2 vezes).</div>';
 }
 
 function agregarTelevendasPositivacao(detalhe){
