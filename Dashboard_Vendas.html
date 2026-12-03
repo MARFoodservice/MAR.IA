@@ -726,7 +726,7 @@ async function loadData(){
     const worker=async()=>{while(_i<ranges.length){const k=_i++;results[k]=await fetchRange(ranges[k]);_done++;setSyncState('loading','Carregando '+_done+'/'+ranges.length+'...');}};
     await Promise.all(Array.from({length:Math.min(6,ranges.length)},worker));
     const all=[].concat(...results);
-    ALL=all;
+    ALL=unifyRows(all);
     setSyncState('ok','Conectado · '+ALL.length.toLocaleString()+' linhas');
     g('last-update').textContent='Atualizado: '+new Date().toLocaleTimeString('pt-BR');
     populateAllFilters(ALL);
@@ -1130,25 +1130,39 @@ function renderRamo(data){
 }
 
 // ── SUPERVISOR ──
+function toggleSupReg(id,row){
+  const el=g(id);el.classList.toggle('open');
+  const c=row.cells[0];
+  c.textContent=el.classList.contains('open')?c.textContent.replace('▶','▼'):c.textContent.replace('▼','▶');
+}
 function renderSupervisor(data){
   const from=g('f-from').value,to=g('f-to').value;
   const m={};
   data.forEach(r=>{
     const k=r.codsupervisor!=null?r.codsupervisor:(r.supervisor||'N/A');
-    if(!m[k])m[k]={nome:r.supervisor||'N/A',cod:r.codsupervisor,val:0,peds:new Set(),clis:new Set(),vends:new Set(),pl:0};
+    if(!m[k])m[k]={nome:r.supervisor||'N/A',cod:r.codsupervisor,val:0,peds:new Set(),clis:new Set(),vends:new Set(),pl:0,regs:{}};
     m[k].val+=vf(r);m[k].pl+=parseFloat(r.peso_liquido||0);
     if(r.pedido!=null)m[k].peds.add(r.pedido);
     if(r.codcli!=null)m[k].clis.add(r.codcli);
     if(r.codrca!=null)m[k].vends.add(r.codrca);
+    const rg=r.regiao_sup||r.supervisor||'N/A';
+    if(!m[k].regs[rg])m[k].regs[rg]={nome:rg,val:0,peds:new Set(),clis:new Set(),vends:new Set(),pl:0};
+    const q=m[k].regs[rg];q.val+=vf(r);q.pl+=parseFloat(r.peso_liquido||0);
+    if(r.pedido!=null)q.peds.add(r.pedido);
+    if(r.codcli!=null)q.clis.add(r.codcli);
+    if(r.codrca!=null)q.vends.add(r.codrca);
   });
   const rows=Object.values(m).sort((a,b)=>b.val-a.val);
   const tb=g('tb-sup');
   if(!rows.length){tb.innerHTML='<tr><td colspan="10" class="empty">Sem dados</td></tr>';return;}
-  tb.innerHTML=rows.map(x=>{
+  tb.innerHTML=rows.map((x,i)=>{
     const{meta,positivacao}=getMetaProporcional(x.cod,'supervisor',from,to);
     const bar=metaBarHtml(x.val,meta);
-    return`<tr>
-      <td>${x.nome}</td>
+    const regs=Object.values(x.regs).sort((a,b)=>b.val-a.val);
+    const multi=regs.length>1;
+    const eid='esup-'+i;
+    const main=`<tr${multi?` class="clickable-row" onclick="toggleSupReg('${eid}',this)"`:''}>
+      <td>${multi?'▶ ':''}${x.nome}${multi?` <span style="font-size:9px;color:var(--text2)">(${regs.length} regiões)</span>`:''}</td>
       <td class="num vval" data-val="${x.val}">${fmt(x.val)}</td>
       <td class="num" data-val="${meta}">${meta>0?fmt(meta):'–'}</td>
       <td class="num" colspan="2" data-val="${meta>0?x.val/meta:0}">${bar||'–'}</td>
@@ -1157,6 +1171,22 @@ function renderSupervisor(data){
       <td class="num" data-val="${x.peds.size}">${x.peds.size.toLocaleString()}</td>
       <td class="num" data-val="${x.peds.size?x.val/x.peds.size:0}">${fmt(x.peds.size?x.val/x.peds.size:0)}</td>
       <td class="num" data-val="${x.vends.size}">${x.vends.size}</td>
+    </tr>`;
+    if(!multi)return main;
+    return main+`<tr class="expand-row" id="${eid}">
+      <td colspan="10" class="expand-cell"><div class="expand-inner">
+        <table><thead><tr>
+          <th>Região</th><th class="num">Valor</th><th class="num">Clientes</th><th class="num">Pedidos</th><th class="num">Ticket</th><th class="num">Vendedores</th><th class="num">Peso Liq.</th>
+        </tr></thead><tbody>${regs.map(q=>`<tr>
+          <td>${q.nome}</td>
+          <td class="num vval">${fmt(q.val)}</td>
+          <td class="num">${q.clis.size.toLocaleString()}</td>
+          <td class="num">${q.peds.size.toLocaleString()}</td>
+          <td class="num">${fmt(q.peds.size?q.val/q.peds.size:0)}</td>
+          <td class="num">${q.vends.size}</td>
+          <td class="num">${q.pl.toFixed(2)}</td>
+        </tr>`).join('')}</tbody></table>
+      </div></td>
     </tr>`;
   }).join('');
 }
@@ -1274,9 +1304,33 @@ function renderProduto(data){
   tb.innerHTML=html;
 }
 
+// ── UNIFICACAO DE REGIOES (Muriel e Camila) ──
+// Os codigos de regiao sao somados no codigo/nome principal; a regiao original fica em regiao_sup / regiao_rca
+const UNIF_SUP={36:{cod:27,nome:'MURIEL DE OLIVEIRA FARIAS'}};
+const UNIF_RCA={1635:{cod:1464,nome:'CAMILA ARRUDA GOMES'}};
+function unifyRows(arr){
+  for(const r of arr){
+    const cs=Number(r.codsupervisor),cr=Number(r.codrca);
+    const s=UNIF_SUP[cs];
+    if(s){r.regiao_sup=r.supervisor;r.codsupervisor=s.cod;r.supervisor=s.nome;}
+    else if(cs===27)r.regiao_sup=r.supervisor;
+    const a=UNIF_RCA[cr];
+    if(a){r.regiao_rca=r.rca;r.codrca=a.cod;r.rca=a.nome;}
+    else if(cr===1464)r.regiao_rca=r.rca;
+  }
+  return arr;
+}
+function unifyMetas(arr){
+  for(const r of arr){
+    if(UNIF_SUP[Number(r.codsupervisor)])r.codsupervisor=UNIF_SUP[Number(r.codsupervisor)].cod;
+    if(UNIF_RCA[Number(r.codrca)])r.codrca=UNIF_RCA[Number(r.codrca)].cod;
+  }
+  return arr;
+}
+
 // ── TELEVENDAS ──
 // Tatiana tem 2 RCAs — agrupadas pelo nome (match parcial)
-const TV_NAMES=['NATALIA BOMBARDELLI VANZELLA','TATIANA LACERDA BACELLAR','ARIANE','CAMILA','CRISTIELLEN'];
+const TV_NAMES=['NATALIA BOMBARDELLI VANZELLA','TATIANA LACERDA BACELLAR','ARIANE','CAMILA ARRUDA','CRISTIELLEN'];
 function isTelevendas(rca){
   if(!rca)return false;
   const u=rca.toUpperCase();
@@ -1287,6 +1341,7 @@ function tvKey(rca){
   if(!rca)return rca;
   const u=rca.toUpperCase();
   if(u.includes('TATIANA'))return 'TATIANA LACERDA BACELLAR';
+  if(u.includes('CAMILA ARRUDA'))return 'CAMILA ARRUDA GOMES';
   return rca;
 }
 
@@ -1298,7 +1353,7 @@ function renderTelevendas(data){
     if(!m[k])m[k]={nome:k,rcas:new Set(),val:0,clis:new Set(),peds:new Set(),pl:0,itens:[]};
     m[k].val+=vf(r);
     m[k].pl+=parseFloat(r.peso_liquido||0);
-    if(r.rca)m[k].rcas.add(r.rca);
+    if(r.rca)m[k].rcas.add(r.regiao_rca||r.rca);
     if(r.codcli!=null)m[k].clis.add(r.codcli);
     if(r.pedido!=null)m[k].peds.add(r.pedido);
     m[k].itens.push(r);
@@ -1309,14 +1364,14 @@ function renderTelevendas(data){
   let html='';
   rows.forEach((x,i)=>{
     const eid='etv-'+i;
-    const isTatiana=x.nome.toUpperCase().includes('TATIANA');
+    const isTatiana=/TATIANA|CAMILA ARRUDA/.test(x.nome.toUpperCase());
     // Nivel 1: vendedor → clientes (ou RCAs para Tatiana)
     if(isTatiana){
       // Drill: Tatiana → RCA → Cliente → Produtos
       const rcaMap={};
       x.itens.forEach(r=>{
-        const rk=r.rca||'N/A';
-        if(!rcaMap[rk])rcaMap[rk]={nome:r.rca||'N/A',val:0,clis:new Set(),peds:new Set(),pl:0,itens:[]};
+        const rk=r.regiao_rca||r.rca||'N/A';
+        if(!rcaMap[rk])rcaMap[rk]={nome:r.regiao_rca||r.rca||'N/A',val:0,clis:new Set(),peds:new Set(),pl:0,itens:[]};
         rcaMap[rk].val+=vf(r);rcaMap[rk].pl+=parseFloat(r.peso_liquido||0);
         if(r.codcli!=null)rcaMap[rk].clis.add(r.codcli);if(r.pedido!=null)rcaMap[rk].peds.add(r.pedido);
         rcaMap[rk].itens.push(r);
@@ -1848,7 +1903,7 @@ async function loadMetas(){
   try{
     const{data,error}=await sb.from('metas').select('*');
     if(error)throw error;
-    METAS=data||[];
+    METAS=unifyMetas(data||[]);
   }catch(e){console.error('Metas erro:',e);}
 }
 
@@ -1980,7 +2035,7 @@ async function loadAfaturar(){
       if(data.length<ps)break;
       from+=ps;
     }
-    AF_ALL=all;
+    AF_ALL=unifyRows(all);
     afPopFilters();
     afRender();
     const el=document.getElementById('af-last-update');

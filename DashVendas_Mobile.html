@@ -309,7 +309,7 @@ async function loadData(){
     const worker=async()=>{while(_i<ranges.length){const k=_i++;results[k]=await fetchRange(ranges[k]);_done++;setSyncState('loading','Carregando '+_done+'/'+ranges.length+'...');}};
     await Promise.all(Array.from({length:Math.min(6,ranges.length)},worker));
     const all=[].concat(...results);
-    ALL=all;
+    ALL=unifyRows(all);
     setSyncState('ok','Conectado · '+ALL.length.toLocaleString()+' linhas');
     g('last-update').textContent='Atualizado: '+new Date().toLocaleTimeString('pt-BR');
     populateAllFilters(ALL);
@@ -1130,23 +1130,56 @@ function renderRamoChart(data){
     }}]});
 }
 
+// ── UNIFICACAO DE REGIOES (Muriel e Camila) ──
+// Os codigos de regiao sao somados no codigo/nome principal; a regiao original fica em regiao_sup / regiao_rca
+const UNIF_SUP={36:{cod:27,nome:'MURIEL DE OLIVEIRA FARIAS'}};
+const UNIF_RCA={1635:{cod:1464,nome:'CAMILA ARRUDA GOMES'}};
+function unifyRows(arr){
+  for(const r of arr){
+    const cs=Number(r.codsupervisor),cr=Number(r.codrca);
+    const s=UNIF_SUP[cs];
+    if(s){r.regiao_sup=r.supervisor;r.codsupervisor=s.cod;r.supervisor=s.nome;}
+    else if(cs===27)r.regiao_sup=r.supervisor;
+    const a=UNIF_RCA[cr];
+    if(a){r.regiao_rca=r.rca;r.codrca=a.cod;r.rca=a.nome;}
+    else if(cr===1464)r.regiao_rca=r.rca;
+  }
+  return arr;
+}
+function unifyMetas(arr){
+  for(const r of arr){
+    if(UNIF_SUP[Number(r.codsupervisor)])r.codsupervisor=UNIF_SUP[Number(r.codsupervisor)].cod;
+    if(UNIF_RCA[Number(r.codrca)])r.codrca=UNIF_RCA[Number(r.codrca)].cod;
+  }
+  return arr;
+}
+
 function renderSupervisoresMobile(data){
   const m={};
   data.forEach(r=>{
     const k=r.codsupervisor!=null?r.codsupervisor:(r.supervisor||'N/A');
-    if(!m[k])m[k]={nome:r.supervisor||'N/A',val:0,peds:new Set(),clis:new Set(),vends:new Set()};
+    if(!m[k])m[k]={nome:r.supervisor||'N/A',val:0,peds:new Set(),clis:new Set(),vends:new Set(),regs:{}};
     m[k].val+=vf(r);
     if(r.pedido!=null)m[k].peds.add(r.pedido);
     if(r.codcli!=null)m[k].clis.add(r.codcli);
     if(r.codrca!=null)m[k].vends.add(r.codrca);
+    const rg=r.regiao_sup||r.supervisor||'N/A';
+    if(!m[k].regs[rg])m[k].regs[rg]={nome:rg,val:0,peds:new Set(),clis:new Set(),vends:new Set()};
+    const q=m[k].regs[rg];q.val+=vf(r);
+    if(r.pedido!=null)q.peds.add(r.pedido);
+    if(r.codcli!=null)q.clis.add(r.codcli);
+    if(r.codrca!=null)q.vends.add(r.codrca);
   });
   const rows=Object.values(m).sort((a,b)=>b.val-a.val);
   const el=document.getElementById('rank-sup');if(!el)return;
-  el.innerHTML=rows.map((x,i)=>`
-    <div class="rank-item">
+  el.innerHTML=rows.map((x,i)=>{
+    const regs=Object.values(x.regs).sort((a,b)=>b.val-a.val);
+    const multi=regs.length>1;
+    return `
+    <div class="rank-item"${multi?' onclick="toggleRank(this)"':''}>
       <div class="rank-header">
         <div class="rank-pos ${i===0?'p1':i===1?'p2':i===2?'p3':''}">${i+1}</div>
-        <div class="rank-name">${x.nome}</div>
+        <div class="rank-name">${x.nome}${multi?` <span style="font-size:9px;color:var(--text2)">▾ ${regs.length} regiões</span>`:''}</div>
         <div class="rank-val">${fmtKk(x.val)}</div>
       </div>
       <div class="rank-meta">
@@ -1155,18 +1188,23 @@ function renderSupervisoresMobile(data){
         <div class="rank-meta-item">Vendedores <span>${x.vends.size}</span></div>
         <div class="rank-meta-item">Tk/Cli <span>${fmtKk(x.clis.size?x.val/x.clis.size:0)}</span></div>
       </div>
-    </div>`).join('');
+      ${multi?`<div class="rank-expand">
+        <div class="rank-expand-title">Por região</div>
+        ${regs.map(q=>`<div class="pedido-item"><span class="pedido-cli" style="padding-left:0">${q.nome}<br><span style="color:var(--text2)">${q.clis.size} cli · ${q.peds.size} ped · ${q.vends.size} vend</span></span><span class="pedido-val">${fmtKk(q.val)}</span></div>`).join('')}
+      </div>`:''}
+    </div>`;}).join('');
 }
 
 function renderVendedoresMobile(data){
   const m={};
   data.forEach(r=>{
     const k=r.codrca!=null?r.codrca:(r.rca||'N/A');
-    if(!m[k])m[k]={nome:r.rca||'N/A',val:0,peds:new Set(),clis:new Set(),itens:[]};
+    if(!m[k])m[k]={nome:r.rca||'N/A',val:0,peds:new Set(),clis:new Set(),itens:[],regs:{}};
     m[k].val+=vf(r);
     if(r.pedido!=null)m[k].peds.add(r.pedido);
     if(r.codcli!=null)m[k].clis.add(r.codcli);
     m[k].itens.push(r);
+    if(r.regiao_rca)m[k].regs[r.regiao_rca]=(m[k].regs[r.regiao_rca]||0)+vf(r);
   });
   const rows=Object.values(m).sort((a,b)=>b.val-a.val);
   const el=document.getElementById('rank-vend');if(!el)return;
@@ -1187,6 +1225,7 @@ function renderVendedoresMobile(data){
         <div class="rank-meta-item">Tk/Cli <span>${fmtKk(x.clis.size?x.val/x.clis.size:0)}</span></div>
       </div>
       <div class="rank-expand">
+        ${Object.keys(x.regs).length>1?`<div class="rank-expand-title">Por região</div>${Object.entries(x.regs).sort((a,b)=>b[1]-a[1]).map(([n,v])=>`<div class="pedido-item"><span class="pedido-cli" style="padding-left:0">${n}</span><span class="pedido-val">${fmtKk(v)}</span></div>`).join('')}`:''}
         <div class="rank-expand-title">Últimos pedidos</div>
         ${pedRows.map(p=>`<div class="pedido-item"><span class="pedido-num">${p.ped||'-'}</span><span class="pedido-cli">${(p.cli||'').slice(0,22)}</span><span class="pedido-val">${fmtKk(p.val)}</span></div>`).join('')}
       </div>
